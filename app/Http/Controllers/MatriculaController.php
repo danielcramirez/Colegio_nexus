@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 
 namespace App\Http\Controllers;
 
@@ -6,6 +6,7 @@ use App\Models\Matricula;
 use App\Models\User; // Assuming students are users
 use App\Models\RolesModel;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
@@ -18,7 +19,7 @@ class MatriculaController extends Controller
      */
     public function index()
     {
-        // Usar paginación por defecto para la lista (mejor experiencia y compatibilidad con ->links())
+        // Usar paginaciÃ³n por defecto para la lista (mejor experiencia y compatibilidad con ->links())
         $matriculas = Matricula::with('user')->orderBy('created_at', 'desc')->paginate(10);
         return view('matriculas.index', compact('matriculas'));
     }
@@ -28,12 +29,12 @@ class MatriculaController extends Controller
      */
     public function create()
     {
-        // Obtener dinámicamente el id del rol 'Estudiante' en lugar de usar un id fijo
+        // Obtener dinÃ¡micamente el id del rol 'Estudiante' en lugar de usar un id fijo
         $studentRole = RolesModel::where('nombre', 'Estudiante')->first();
         if ($studentRole) {
             $students = User::where('roles_id', $studentRole->id)->get();
         } else {
-            // Si no existe el rol, devolver colección vacía para evitar errores en la vista
+            // Si no existe el rol, devolver colecciÃ³n vacÃ­a para evitar errores en la vista
             $students = collect();
         }
 
@@ -42,7 +43,7 @@ class MatriculaController extends Controller
 
     // Helpers nuevos para rutas ESTABLES
     /**
-     * Genera un identificador único legible para la carpeta del estudiante.
+     * Genera un identificador Ãºnico legible para la carpeta del estudiante.
      * Ahora devuelve "{slug}_{id}" para evitar colisiones cuando dos estudiantes
      * tienen el mismo nombre (ej: "juan_perez_123").
      */
@@ -50,7 +51,7 @@ class MatriculaController extends Controller
     {
         $user = \App\Models\User::find($userId);
         $name = $user->name ?? 'desconocido';
-        $slug = Str::slug(trim($name), '_'); // ejemplo: "Juan Pérez" -> "juan_perez"
+        $slug = Str::slug(trim($name), '_'); // ejemplo: "Juan PÃ©rez" -> "juan_perez"
         return $slug . '_' . $userId; // ejemplo: "juan_perez_123"
     }
 
@@ -69,11 +70,11 @@ class MatriculaController extends Controller
      * Siempre devuelve: estudiante/{slug_unico}
      * Normaliza la entrada para evitar que se acumulen prefijos repetidos
      * Ejemplo: si accidentalmente se pasa "estudiante/juan" o "estudiante/estudiante/juan",
-     * se extrae el último segmento y se genera "estudiante/juan".
+     * se extrae el Ãºltimo segmento y se genera "estudiante/juan".
      */
     private function buildTargetFolder(string $studentSlug, string $campo): string
     {
-        // Extraer último segmento por si ya viene con prefijos
+        // Extraer Ãºltimo segmento por si ya viene con prefijos
         $trimmed = trim($studentSlug, '/');
         $parts = preg_split('#/+#', $trimmed);
         $last = end($parts) ?: $trimmed;
@@ -87,7 +88,7 @@ class MatriculaController extends Controller
 
     /**
      * Normaliza cualquier ruta objetivo para colapsar ramificaciones repetidas.
-     * Extrae el último segmento que parezca un identificador de estudiante
+     * Extrae el Ãºltimo segmento que parezca un identificador de estudiante
      * (por ejemplo: 'estudiante' o 'estudiante_14') y devuelve siempre
      * 'estudiante/{segmento}'. Esto evita rutas como
      * 'estudiante/estudiante/estudiante_14/estudiante/estudiante_14...'
@@ -96,20 +97,99 @@ class MatriculaController extends Controller
     {
         $trimmed = trim($folder, '/');
 
-        // Buscar coincidencias del patrón 'estudiante' o 'estudiante_{id}'
+        // Buscar coincidencias del patrÃ³n 'estudiante' o 'estudiante_{id}'
             if (preg_match_all('/estudiante(?:_[0-9]+)?/i', $trimmed, $matches) && !empty($matches[0])) {
             $last = end($matches[0]);
             $safe = Str::slug($last, '_');
             return $safe;
         }
 
-        // Si no hay coincidencias, tomar el último segmento cualquiera
+        // Si no hay coincidencias, tomar el Ãºltimo segmento cualquiera
         $parts = preg_split('#/+#', $trimmed);
         $last = end($parts) ?: $trimmed;
         $safe = Str::slug($last, '_');
         return $safe;
     }
 
+    // =====================
+    // Helpers de subida FTP
+    // =====================
+
+    private function getStudentBaseDir(int $userId): string
+    {
+        $slugEstudiante = $this->studentSlugFromId($userId);
+        $safeStudentSegment = $this->normalizeTargetFolder($slugEstudiante);
+        return 'estudiante/' . $safeStudentSegment;
+    }
+
+    private function ensureDir(string $dir): void
+    {
+        if (! Storage::disk('ftp_matriculas')->exists($dir)) {
+            Storage::disk('ftp_matriculas')->makeDirectory($dir);
+        }
+    }
+
+    private function safeFilename(UploadedFile $file, string $prefix): string
+    {
+        $origName = $file->getClientOriginalName();
+        $ext = $file->getClientOriginalExtension() ?: $file->extension();
+        $base = pathinfo($origName, PATHINFO_FILENAME);
+        $safeBase = Str::slug($base, '_') ?: 'file';
+        return $prefix . '_' . $safeBase . '.' . $ext;
+    }
+
+    private function uploadToFtp(string $dir, UploadedFile $file, string $filename): ?string
+    {
+        $this->ensureDir($dir);
+        $stored = Storage::disk('ftp_matriculas')->putFileAs($dir, $file, $filename);
+        return $stored === false ? null : $stored;
+    }
+
+    private function uploadDocumentoIdentidad(int $userId, UploadedFile $file): ?string
+    {
+        $dir = $this->getStudentBaseDir($userId);
+        $filename = $this->safeFilename($file, 'documento_identidad');
+        return $this->uploadToFtp($dir, $file, $filename);
+    }
+
+    private function uploadRh(int $userId, UploadedFile $file): ?string
+    {
+        $dir = $this->getStudentBaseDir($userId);
+        $filename = $this->safeFilename($file, 'rh');
+        return $this->uploadToFtp($dir, $file, $filename);
+    }
+
+    private function uploadCertificadoMedico(int $userId, UploadedFile $file): ?string
+    {
+        $dir = $this->getStudentBaseDir($userId);
+        $filename = $this->safeFilename($file, 'certificado_medico');
+        return $this->uploadToFtp($dir, $file, $filename);
+    }
+
+    private function uploadCertificadoNotas(int $userId, UploadedFile $file): ?string
+    {
+        $dir = $this->getStudentBaseDir($userId);
+        $filename = $this->safeFilename($file, 'certificado_notas');
+        return $this->uploadToFtp($dir, $file, $filename);
+    }
+    /**
+     * Sube un archivo según el nombre del campo del formulario.
+     */
+    private function uploadByFieldName(int $userId, string $campo, UploadedFile $file): ?string
+    {
+        switch ($campo) {
+            case 'documento_identidad':
+                return $this->uploadDocumentoIdentidad($userId, $file);
+            case 'rh':
+                return $this->uploadRh($userId, $file);
+            case 'certificado_medico':
+                return $this->uploadCertificadoMedico($userId, $file);
+            case 'certificado_notas':
+                return $this->uploadCertificadoNotas($userId, $file);
+            default:
+                return null;
+        }
+    }
     /**
      * Store a newly created resource in storage.
      */
@@ -125,50 +205,24 @@ class MatriculaController extends Controller
             'certificado_notas' => 'nullable|file|max:20480',
         ]);
 
-    $slugEstudiante = $this->studentSlugFromId((int)$request->user_id);
-    // Carpeta base para el estudiante (sera `estudiante/{slug}`)
-    $safeStudentSegment = $this->normalizeTargetFolder($slugEstudiante);
-    $carpeta_base = 'estudiante/' . $safeStudentSegment;
-
-        $documentos = [
-            'documento_identidad' => $request->file('documento_identidad'),
-            'rh'                  => $request->file('rh'),
-            'certificado_medico'  => $request->file('certificado_medico'),
-        ];
-
+        $userId = (int) $request->user_id;
         $tipo_usuario = $request->input('tipo_usuario');
+
+        $campos = ['documento_identidad', 'rh', 'certificado_medico'];
         if ($tipo_usuario === 'antiguo') {
-            $documentos['certificado_notas'] = $request->file('certificado_notas');
+            $campos[] = 'certificado_notas';
         }
 
-        $faltan = false;
         $rutas = [];
+        $faltan = false;
 
-        foreach ($documentos as $campo => $archivo) {
-            // Destino final: estudiante/{slug}
-            $dir = $carpeta_base;
-
-            if ($archivo) {
-                // Crear carpeta si no existe
-                if (! Storage::disk('ftp_matriculas')->exists($dir)) {
-                    Storage::disk('ftp_matriculas')->makeDirectory($dir);
-                }
-
-                // Sanear el nombre original y evitar caracteres inválidos
-                $origName = $archivo->getClientOriginalName();
-                $ext = $archivo->getClientOriginalExtension();
-                $base = pathinfo($origName, PATHINFO_FILENAME);
-                $safeBase = Str::slug($base, '_') ?: 'file';
-                $filename = $safeBase . '.' . ($ext ?: $archivo->extension());
-
-                // Usar putFileAs para controlar el nombre remoto (evita caracteres/formatos inválidos)
-                $stored = Storage::disk('ftp_matriculas')->putFileAs($dir, $archivo, $filename);
-                // putFileAs retorna la ruta relativa en el disco o false si falla
-                if ($stored === false) {
-                    // Guardar error y continuar; marcar que faltan archivos para estado
-                    $faltan = true;
+        foreach ($campos as $campo) {
+            if ($request->hasFile($campo)) {
+                $path = $this->uploadByFieldName($userId, $campo, $request->file($campo));
+                if ($path) {
+                    $rutas[$campo] = $path;
                 } else {
-                    $rutas[$campo] = $stored;
+                    $faltan = true;
                 }
             } else {
                 $faltan = true;
@@ -177,9 +231,8 @@ class MatriculaController extends Controller
 
         $estado = $faltan ? 'falta de documentacion' : $request->input('estado', 'activo');
 
-        // Guardar la matrícula (ajusta según tu modelo)
         $matricula = new Matricula();
-        $matricula->user_id = $request->user_id;
+        $matricula->user_id = $userId;
         $matricula->fecha_matricula = $request->fecha_matricula;
         $matricula->estado = $estado;
         $matricula->tipo_usuario = $tipo_usuario ?? null;
@@ -191,7 +244,6 @@ class MatriculaController extends Controller
 
         return redirect()->route('matriculas.index')->with('success', 'Matrícula creada correctamente.');
     }
-
     /**
      * Display the specified resource.
      */
@@ -205,7 +257,7 @@ class MatriculaController extends Controller
      */
     public function edit(Matricula $matricula)
     {
-        // Obtener dinámicamente el id del rol 'Estudiante'
+        // Obtener dinÃ¡micamente el id del rol 'Estudiante'
         $studentRole = RolesModel::where('nombre', 'Estudiante')->first();
         if ($studentRole) {
             $students = User::where('roles_id', $studentRole->id)->get();
@@ -233,8 +285,6 @@ class MatriculaController extends Controller
             'certificado_notas' => 'nullable|file|max:20480',
         ]);
 
-        $slugEstudiante = $this->studentSlugFromId((int)$request->user_id);
-
         $documentos = [
             'documento_identidad',
             'rh',
@@ -243,9 +293,6 @@ class MatriculaController extends Controller
         ];
 
         foreach ($documentos as $campo) {
-            // Usar la misma carpeta base: estudiante/{slug}
-            $dir = 'estudiante/' . $this->normalizeTargetFolder($slugEstudiante);
-
             if ($request->has("delete_$campo")) {
                 if ($matricula->$campo) {
                     Storage::disk('ftp_matriculas')->delete($matricula->$campo);
@@ -258,23 +305,9 @@ class MatriculaController extends Controller
                     Storage::disk('ftp_matriculas')->delete($matricula->$campo);
                 }
 
-                // Crear carpeta si no existe
-                if (! Storage::disk('ftp_matriculas')->exists($dir)) {
-                    Storage::disk('ftp_matriculas')->makeDirectory($dir);
-                }
-
-                $archivo = $request->file($campo);
-
-                // Sanear y construir nombre seguro
-                $origName = $archivo->getClientOriginalName();
-                $ext = $archivo->getClientOriginalExtension();
-                $base = pathinfo($origName, PATHINFO_FILENAME);
-                $safeBase = Str::slug($base, '_') ?: 'file';
-                $filename = $safeBase . '.' . ($ext ?: $archivo->extension());
-
-                $stored = Storage::disk('ftp_matriculas')->putFileAs($dir, $archivo, $filename);
-                if ($stored !== false) {
-                    $matricula->$campo = $stored;
+                $uploaded = $this->uploadByFieldName((int)$request->user_id, $campo, $request->file($campo));
+                if ($uploaded) {
+                    $matricula->$campo = $uploaded;
                 }
             }
         }
@@ -297,7 +330,6 @@ class MatriculaController extends Controller
 
         return redirect()->route('matriculas.index')->with('success', 'Matrícula actualizada correctamente.');
     }
-
     /**
      * Remove the specified resource from storage.
      */
@@ -313,7 +345,7 @@ class MatriculaController extends Controller
             }
         }
 
-        // Si no hay otras matrículas para este usuario, eliminar la carpeta del estudiante
+        // Si no hay otras matrÃ­culas para este usuario, eliminar la carpeta del estudiante
         $existenOtras = Matricula::where('user_id', $userId)->where('id', '!=', $matricula->id)->exists();
         if (! $existenOtras) {
             $slug = $this->studentSlugFromId($userId);
@@ -326,36 +358,47 @@ class MatriculaController extends Controller
         $matricula->delete();
 
         return redirect()->route('matriculas.index')
-                         ->with('success', 'Matrícula eliminada exitosamente.');
+                         ->with('success', 'MatrÃ­cula eliminada exitosamente.');
     }
 
     /**
-     * Servir (visualizar/descargar inline) un archivo asociado a una matrícula.
+     * Servir (visualizar/descargar inline) un archivo asociado a una matrÃ­cula.
      * Se espera que $campo sea uno de los campos: documento_identidad, rh, certificado_medico, certificado_notas
      */
     public function archivo(Matricula $matricula, $campo)
     {
         $allowed = ['documento_identidad', 'rh', 'certificado_medico', 'certificado_notas'];
         if (! in_array($campo, $allowed)) {
+            Log::warning('Matricula archivo(): campo no permitido', ['campo' => $campo, 'matricula_id' => $matricula->id]);
             abort(404);
         }
 
         $path = $matricula->$campo;
         if (! $path) {
+            Log::warning('Matricula archivo(): ruta vacía en BD', ['campo' => $campo, 'matricula_id' => $matricula->id]);
             abort(404);
         }
 
         $disk = Storage::disk('ftp_matriculas');
 
-        // Intentar abrir un stream desde el disco configurado
+        // Si la ruta no existe, intentar fallback sólo en la carpeta del estudiante
         if (! $disk->exists($path)) {
-            // Fallback: buscar por nombre de archivo dentro del disco (caso de carpetas anidadas)
             $basename = basename($path);
             try {
-                Log::info('Matricula archivo(): ruta no existe, intentando fallback por basename', ['matricula_id' => $matricula->id, 'campo' => $campo, 'ruta_bd' => $path]);
-                $all = $disk->allFiles('estudiante');
+                $baseDir = $this->getStudentBaseDir((int)$matricula->user_id);
+                Log::info('Matricula archivo(): ruta no existe, intentando fallback', [
+                    'matricula_id' => $matricula->id,
+                    'campo' => $campo,
+                    'ruta_bd' => $path,
+                    'base_dir' => $baseDir,
+                ]);
+                $all = $disk->allFiles($baseDir);
             } catch (\Exception $e) {
-                Log::error('Matricula archivo(): error listando archivos FTP en fallback', ['error' => $e->getMessage(), 'matricula_id' => $matricula->id, 'campo' => $campo]);
+                Log::error('Matricula archivo(): error en fallback listando FTP', [
+                    'error' => $e->getMessage(),
+                    'matricula_id' => $matricula->id,
+                    'campo' => $campo,
+                ]);
                 abort(404);
             }
 
@@ -368,38 +411,78 @@ class MatriculaController extends Controller
             }
 
             if (! $found) {
-                Log::warning('Matricula archivo(): fallback no encontró coincidencias', ['matricula_id' => $matricula->id, 'campo' => $campo, 'basename' => $basename]);
+                Log::warning('Matricula archivo(): fallback sin coincidencias en baseDir', [
+                    'matricula_id' => $matricula->id,
+                    'campo' => $campo,
+                    'basename' => $basename,
+                    'escaneados' => count($all),
+                ]);
                 abort(404);
             }
 
-            Log::info('Matricula archivo(): fallback encontró archivo', ['matricula_id' => $matricula->id, 'campo' => $campo, 'ruta_encontrada' => $found]);
+            Log::info('Matricula archivo(): fallback encontró archivo', [
+                'matricula_id' => $matricula->id,
+                'campo' => $campo,
+                'ruta_encontrada' => $found,
+            ]);
             $path = $found;
         }
 
-        $stream = $disk->readStream($path);
-        if (! $stream) {
-            Log::error('Matricula archivo(): readStream devolvió false', ['matricula_id' => $matricula->id, 'campo' => $campo, 'path' => $path]);
+        try {
+            $stream = $disk->readStream($path);
+        } catch (\Exception $e) {
+            Log::error('Matricula archivo(): excepción en readStream', [
+                'error' => $e->getMessage(),
+                'matricula_id' => $matricula->id,
+                'campo' => $campo,
+                'path' => $path,
+            ]);
             abort(500, 'No se pudo leer el archivo.');
         }
 
-        // Determinar mime por la extensión como fallback (evita llamadas específicas del adapter)
+        if (! $stream) {
+            Log::error('Matricula archivo(): readStream devolvió false', [
+                'matricula_id' => $matricula->id,
+                'campo' => $campo,
+                'path' => $path,
+            ]);
+            abort(500, 'No se pudo leer el archivo.');
+        }
+
+        // Determinar mime por extensión como fallback
         $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
         $map = [
-            'pdf' => 'application/pdf',
-            'jpg' => 'image/jpeg',
+            'pdf'  => 'application/pdf',
+            'jpg'  => 'image/jpeg',
             'jpeg' => 'image/jpeg',
-            'png' => 'image/png',
-            'gif' => 'image/gif',
+            'png'  => 'image/png',
+            'gif'  => 'image/gif',
+            'webp' => 'image/webp',
+            'bmp'  => 'image/bmp',
         ];
         $mime = $map[$ext] ?? 'application/octet-stream';
 
         $filename = basename($path);
 
+        // Intentar obtener tamaño (puede no estar soportado por algunos adaptadores FTP)
+        $length = null;
+        try {
+            $length = $disk->size($path);
+        } catch (\Throwable $t) {
+            $length = null;
+        }
+
         return response()->stream(function () use ($stream) {
             fpassthru($stream);
-        }, 200, [
+            if (is_resource($stream)) {
+                @fclose($stream);
+            }
+        }, 200, array_filter([
             'Content-Type' => $mime,
             'Content-Disposition' => "inline; filename=\"{$filename}\"",
-        ]);
+            'Content-Length' => $length,
+            'Cache-Control' => 'private, max-age=0, no-cache',
+        ], fn($v) => $v !== null));
     }
+
 }
